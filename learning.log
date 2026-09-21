@@ -451,6 +451,56 @@ Mentor-guided build. Log kept in reverse-chronological-topic order (by feature, 
   policy exists for regular HTTP responses.
 
 ================================================================
+11. DEPLOYMENT — GitHub Actions to VPS
+================================================================
+- App deployed to a real VPS via a GitHub Actions workflow (build/deploy +
+  systemd service management). Port made configurable via env rather than
+  hardcoded, matching the existing `SECRET_KEY`/`ALLOWED_ORIGIN` pattern.
+- Wired into a real, already-live blog — first time these APIs have been
+  exercised by an actual cross-origin browser client instead of curl/Postman,
+  surfaced a class of bug that's invisible in local testing: browser cookie
+  policy, not application logic.
+
+================================================================
+12. PRODUCTION BUG (resolved) — cookie reissued on every hit
+================================================================
+- Symptom reported after going live on the real blog: every single hit got a
+  *new* anon-ID cookie instead of the same visitor's cookie persisting across
+  requests — meaning the cap-tracking the whole project exists for silently
+  never engaged (every request looked like a first-time visitor).
+- Root cause, confirmed: the blog frontend's `fetch()` calls to the API were
+  missing `credentials: 'include'`. Since the blog and the API are different
+  origins, the browser — without that option — neither stored the incoming
+  `Set-Cookie` from a response nor attached any previously-stored cookie to
+  outgoing requests. From the Go server's perspective this was completely
+  invisible: `anonIDMiddleware` correctly saw "no cookie present" on every
+  request and correctly issued a new one each time, exactly as designed for
+  that (in this case, browser-induced) situation. The bug was never in
+  `sign.go`/`anonIDMiddleware` at all — confirms the earlier suspicion that
+  Go-side logic, already verified correct in prior sessions, wasn't the right
+  place to keep looking.
+- Fix lived entirely in frontend JS, outside this repo — added
+  `credentials: 'include'` to the fetch calls.
+- The other two candidate causes from the initial investigation (missing
+  HTTPS/`Secure`, `ALLOWED_ORIGIN` mismatch) were *not* the actual cause this
+  time, but remain valid things to check first for this exact symptom in the
+  future — same symptom, multiple possible causes, and devtools Network-tab
+  evidence (not guessing) is what actually narrows it down.
+- Concept: the native `WebSocket` browser API has no `credentials` option at
+  all (unlike `fetch`) — a WS handshake is a plain HTTP request under the
+  hood, and the browser attaches whatever cookies are valid for it
+  automatically, governed purely by the cookie's own attributes. Same
+  `Secure`/`SameSite` constraint applies: the WS endpoint must be `wss://`
+  (secure), not `ws://`, or the same cookie gets silently dropped there too.
+  Whatever root cause fixes the REST issue should fix WS at the same time —
+  no separate WS-specific handling needed.
+- Concept, the broader one: this whole class of bug is a reminder that local
+  testing (curl, Postman, same-machine browser hitting `localhost`) doesn't
+  exercise real cross-origin/HTTPS cookie policy at all — a feature can be
+  100% logically correct server-side and still fail entirely once deployed,
+  for reasons the server has no visibility into and can't log its way out of.
+
+================================================================
 STILL OPEN / NOT YET BUILT
 ================================================================
 - `LikeWidget.Validate` — still a stub (`return nil` always), never actually
@@ -504,3 +554,9 @@ RECURRING LESSONS (cross-cutting, worth remembering)
   process, bypassing the usual per-request panic recovery `net/http` provides.
   Every read of shared mutable state needs the same lock discipline as every
   write to it — a lock around only the write half is not enough.
+- A symptom being "in your app" doesn't mean the bug is — the production
+  cookie-reissue bug (section 12) had already-verified-correct Go code on one
+  end, and the actual fault was one missing `credentials: 'include'` in
+  frontend JS outside the repo entirely. When server-side logic checks out
+  under review, widen the search to the client/browser/network boundary
+  instead of re-reading the same server code more carefully.
