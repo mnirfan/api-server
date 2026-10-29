@@ -27,7 +27,19 @@ func generateRateLimitKey(ip string, anonID string) string {
 
 func getIPAddress(r *http.Request) (string, error) {
 	ip, _, err := net.SplitHostPort(r.RemoteAddr)
-	return ip, err
+	if err != nil {
+		return ip, err
+	}
+
+	// only trust X-Real-IP from nginx on the same machine, otherwise anyone could spoof it
+	if net.ParseIP(ip).IsLoopback() {
+		realIP := r.Header.Get("X-Real-IP")
+		if net.ParseIP(realIP) != nil {
+			return realIP, nil
+		}
+	}
+
+	return ip, nil
 }
 
 func (app *Application) checkRateLimit(ctx context.Context, key string, window time.Duration, max int) (bool, error) {
